@@ -47,6 +47,7 @@ Gizwits/ Utils/   早期接入机智云时保留的协议代码（当前默认�
 MDK-ARM/          Keil 工程文件（SolarMonitor.uvprojx）
 dashboard/        MQTT 网页看板（HTML + mqtt.min.js）
 docs/             VC-02 语音命令表与接线说明
+hardware/         嘉立创 EDA 原理图 + PCB 工程（stm32.eprj2）
 ```
 
 ## 快速开始
