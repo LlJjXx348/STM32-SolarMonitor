@@ -1,0 +1,24 @@
+# Keil build outputs
+MDK-ARM/SolarMonitor/
+MDK-ARM/*.uvguix.*
+MDK-ARM/*.lst
+MDK-ARM/*.map
+MDK-ARM/*.build_log.htm
+MDK-ARM/JLinkLog.txt
+*.o
+*.d
+*.crf
+*.dep
+*.lnp
+*.htm
+*.hex
+*.bin
+*.axf
+*.bak
+build.log
+
+# IDE / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

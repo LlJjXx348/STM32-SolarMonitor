@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>STM32 智能光伏监控 · MQTT 实时看板</title>
+<script src="mqtt.min.js"></script>
+<script>
+if (typeof mqtt === 'undefined') {
+  document.write('<script src="https://unpkg.com/mqtt@5.10.3/dist/mqtt.min.js"><\/script>');
+}
+</script>
+<style>
+  :root {
+    --bg: #070d19;
+    --bg2: #0c1526;
+    --panel: rgba(18, 30, 52, .72);
+    --panel-solid: #101c31;
+    --line: rgba(120, 160, 220, .16);
+    --line-strong: rgba(120, 170, 255, .35);
+    --txt: #e8eefb;
+    --muted: #7f93b3;
+    --dim: #566a8a;
+    --green: #34d399;
+    --cyan: #38bdf8;
+    --amber: #fbbf24;
+    --orange: #fb923c;
+    --purple: #a78bfa;
+    --red: #f87171;
+    --radius: 16px;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; }
+  body {
+    font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+    background:
+      radial-gradient(900px 500px at 85% -10%, rgba(52, 211, 153, .10), transparent 60%),
+      radial-gradient(800px 500px at 0% 0%, rgba(56, 189, 248, .10), transparent 55%),
+      linear-gradient(180deg, var(--bg) 0%, var(--bg2) 100%);
+    color: var(--txt);
+    min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
+  }
+  .wrap { max-width: 1280px; margin: 0 auto; padding: 20px 20px 48px; }
+
+  /* ============ 顶栏 ============ */
+  header {
+    display: flex; align-items: center; gap: 14px; flex-wrap: wrap;
+    padding: 14px 18px; margin-bottom: 18px;
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: var(--radius); backdrop-filter: blur(14px);
+  }
+  .logo {
+    width: 40px; height: 40px; border-radius: 12px;
+    background: linear-gradient(135deg, #34d399, #0ea5e9);
+    display: grid; place-items: center; font-size: 20px;
+    box-shadow: 0 6px 20px rgba(52, 211, 153, .28);
+  }
+  .title h1 { font-size: 17px; font-weight: 650; letter-spacing: .3px; }
+  .title p { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .spacer { flex: 1; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px;
+    padding: 6px 12px; border-radius: 999px; font-size: 12.5px;
+    background: rgba(255,255,255,.04); border: 1px solid var(--line);
+    color: var(--muted); white-space: nowrap;
+  }
+  .pill .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dim); }
+  .pill.ok { color: var(--green); border-color: rgba(52,211,153,.35); background: rgba(52,211,153,.08); }
+  .pill.ok .dot { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .pill.warn { color: var(--amber); border-color: rgba(251,191,36,.35); background: rgba(251,191,36,.08); }
+  .pill.warn .dot { background: var(--amber); }
+  .pill.bad { color: var(--red); border-color: rgba(248,113,113,.35); background: rgba(248,113,113,.08); }
+  .pill.bad .dot { background: var(--red); }
+  .icon-btn {
+    width: 38px; height: 38px; border-radius: 11px; border: 1px solid var(--line);
+    background: rgba(255,255,255,.04); color: var(--txt); cursor: pointer;
+    font-size: 17px; display: grid; place-items: center; transition: .18s;
+  }
+  .icon-btn:hover { border-color: var(--line-strong); background: rgba(255,255,255,.08); }
+
+  /* ============ 卡片 ============ */
+  .metrics {
+    display: grid; grid-template-columns: repeat(5, 1fr); gap: 14px; margin-bottom: 14px;
+  }
+  .card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+    padding: 16px 18px; position: relative; overflow: hidden; backdrop-filter: blur(12px);
+  }
+  .metric::after {
+    content: ""; position: absolute; left: 0; top: 0; bottom: 0; width: 3px;
+    background: var(--accent, var(--cyan)); opacity: .85;
+  }
+  .metric .label { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+  .metric .value { margin-top: 8px; font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 5px; }
+  .metric .num { font-size: 30px; font-weight: 650; letter-spacing: -.5px; line-height: 1; }
+  .metric .unit { font-size: 13px; color: var(--muted); }
+  .metric .sub { font-size: 11.5px; color: var(--dim); margin-top: 7px; }
+  .stale .num, .stale .unit { opacity: .35; }
+
+  /* ============ 主体两列 ============ */
+  .grid { display: grid; grid-template-columns: 1.55fr 1fr; gap: 14px; align-items: start; }
+  .col { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+  .card-title {
+    display: flex; align-items: center; gap: 8px; margin-bottom: 12px;
+    font-size: 13.5px; font-weight: 600; color: #cfe0ff;
+  }
+  .card-title .tags { margin-left: auto; display: flex; gap: 6px; }
+  .tab {
+    padding: 4px 11px; border-radius: 999px; font-size: 11.5px; cursor: pointer;
+    border: 1px solid var(--line); color: var(--muted); background: transparent; transition: .15s;
+  }
+  .tab:hover { color: var(--txt); border-color: var(--line-strong); }
+  .tab.active {
+    color: #06231a; background: linear-gradient(135deg, #4ade80, #22d3ee);
+    border-color: transparent; font-weight: 600;
+  }
+
+  #chart { width: 100%; height: 230px; display: block; }
+  .chart-foot { display: flex; justify-content: space-between; margin-top: 8px; font-size: 11.5px; color: var(--dim); }
+
+  /* 模式切换 */
+  .mode-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .mode-btn {
+    padding: 12px 10px; border-radius: 12px; border: 1px solid var(--line);
+    background: rgba(255,255,255,.03); color: var(--muted); cursor: pointer;
+    font-size: 13.5px; font-weight: 550; transition: .18s; display: flex; align-items: center; justify-content: center; gap: 8px;
+  }
+  .mode-btn:hover { border-color: var(--line-strong); color: var(--txt); }
+  .mode-btn.active {
+    color: #04150f; border-color: transparent;
+    background: linear-gradient(135deg, #34d399, #22d3ee);
+    box-shadow: 0 8px 22px rgba(52, 211, 153, .22);
+  }
+  .mode-hint { margin-top: 10px; font-size: 11.5px; color: var(--dim); line-height: 1.6; }
+
+  /* 手动执行器 */
+  .act-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+  .act {
+    border: 1px solid var(--line); border-radius: 12px; padding: 10px 8px 11px;
+    background: rgba(255,255,255,.03); text-align: center; cursor: pointer; transition: .18s;
+    color: var(--txt); user-select: none;
+  }
+  .act .ico { font-size: 20px; margin-bottom: 3px; }
+  .act .nm { font-size: 12px; color: var(--muted); }
+  .act .st { font-size: 11px; margin-top: 5px; font-weight: 600; color: var(--dim); }
+  .act.on { border-color: rgba(52,211,153,.55); background: rgba(52,211,153,.10); }
+  .act.on .st { color: var(--green); }
+  .act:hover { border-color: var(--line-strong); }
+
+  /* 阈值 */
+  .slider-row { margin-bottom: 13px; }
+  .slider-row:last-of-type { margin-bottom: 14px; }
+  .slider-head { display: flex; justify-content: space-between; font-size: 12.5px; margin-bottom: 5px; color: var(--muted); }
+  .slider-head b { color: var(--txt); font-weight: 600; font-variant-numeric: tabular-nums; }
+  .slider-head .cur { color: var(--dim); font-size: 11px; margin-left: 6px; }
+  input[type=range] {
+    -webkit-appearance: none; width: 100%; height: 5px; border-radius: 99px;
+    background: rgba(120,160,220,.18); outline: none;
+  }
+  input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; width: 17px; height: 17px; border-radius: 50%;
+    background: linear-gradient(135deg, #4ade80, #22d3ee); cursor: pointer;
+    box-shadow: 0 2px 8px rgba(34,211,238,.45); border: 2px solid #0b1220;
+  }
+  .btn {
+    width: 100%; padding: 11px; border-radius: 12px; border: none; cursor: pointer;
+    font-size: 13.5px; font-weight: 600; color: #04150f;
+    background: linear-gradient(135deg, #34d399, #22d3ee);
+    transition: .18s; letter-spacing: .3px;
+  }
+  .btn:hover { filter: brightness(1.06); }
+  .btn:disabled { opacity: .4; cursor: not-allowed; filter: none; }
+  .btn.ghost {
+    background: rgba(255,255,255,.05); color: var(--txt);
+    border: 1px solid var(--line); font-weight: 550;
+  }
+
+  /* 日志 */
+  #log {
+    height: 148px; overflow-y: auto; font-family: Consolas, "Cascadia Mono", monospace;
+    font-size: 11.5px; line-height: 1.75; color: var(--muted);
+  }
+  #log .t { color: var(--dim); margin-right: 6px; }
+  #log .ok { color: var(--green); }
+  #log .send { color: var(--cyan); }
+  #log .warn { color: var(--amber); }
+  #log .err { color: var(--red); }
+  #log .device { color: #c4b5fd; }
+  #log::-webkit-scrollbar { width: 5px; }
+  #log::-webkit-scrollbar-thumb { background: rgba(120,160,220,.25); border-radius: 99px; }
+
+  /* ============ 设置抽屉 ============ */
+  .drawer-mask {
+    position: fixed; inset: 0; background: rgba(3, 7, 15, .6); backdrop-filter: blur(3px);
+    opacity: 0; pointer-events: none; transition: .22s; z-index: 40;
+  }
+  .drawer-mask.show { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(400px, 92vw);
+    background: #0d182c; border-left: 1px solid var(--line); z-index: 50;
+    transform: translateX(100%); transition: transform .26s cubic-bezier(.22,.8,.36,1);
+    padding: 22px; overflow-y: auto;
+  }
+  .drawer.show { transform: translateX(0); }
+  .drawer h2 { font-size: 16px; margin-bottom: 18px; display: flex; align-items: center; gap: 8px; }
+  .field { margin-bottom: 16px; }
+  .field label { display: block; font-size: 12.5px; color: var(--muted); margin-bottom: 6px; }
+  .field input {
+    width: 100%; padding: 10px 12px; border-radius: 10px; font-size: 13px;
+    background: rgba(255,255,255,.05); border: 1px solid var(--line); color: var(--txt); outline: none;
+    font-family: Consolas, monospace;
+  }
+  .field input:focus { border-color: var(--line-strong); }
+  .field .tip { font-size: 11px; color: var(--dim); margin-top: 6px; line-height: 1.6; }
+  .kv { font-size: 12px; color: var(--muted); line-height: 1.9; word-break: break-all; }
+  .kv b { color: var(--txt); font-weight: 550; }
+
+  /* Toast */
+  #toast {
+    position: fixed; left: 50%; bottom: 28px; transform: translate(-50%, 20px);
+    background: #16263f; border: 1px solid var(--line-strong); color: var(--txt);
+    padding: 10px 18px; border-radius: 999px; font-size: 13px; z-index: 60;
+    opacity: 0; pointer-events: none; transition: .25s; box-shadow: 0 10px 30px rgba(0,0,0,.4);
+  }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  @media (max-width: 1020px) {
+    .metrics { grid-template-columns: repeat(3, 1fr); }
+    .grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    .wrap { padding: 12px 12px 40px; }
+    .metrics { grid-template-columns: repeat(2, 1fr); gap: 10px; }
+    .metric .num { font-size: 25px; }
+    .title h1 { font-size: 15px; }
+    .act-row { grid-template-columns: repeat(3, 1fr); }
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <!-- 顶栏 -->
+  <header>
+    <div class="logo">☀</div>
+    <div class="title">
+      <h1>STM32 智能光伏监控 · MQTT 实时看板</h1>
+      <p>ESP-01S 无线网关 · 温度 / 电压 / 电流 / 功率 / 效率 · 远程控制与阈值管理</p>
+    </div>
+    <div class="spacer"></div>
+    <span class="pill" id="pill-mqtt"><span class="dot"></span><span>MQTT 连接中…</span></span>
+    <span class="pill" id="pill-device"><span class="dot"></span><span>设备等待中</span></span>
+    <button class="icon-btn" id="btn-settings" title="连接设置">⚙</button>
+  </header>
+
+  <!-- 指标卡 -->
+  <section class="metrics">
+    <div class="card metric" style="--accent: var(--orange)">
+      <div class="label">🌡 温度</div>
+      <div class="value"><span class="num" id="m-temp">--</span><span class="unit">°C</span></div>
+      <div class="sub" id="s-temp">阈值 -- °C</div>
+    </div>
+    <div class="card metric" style="--accent: var(--amber)">
+      <div class="label">⚡ 光伏电压</div>
+      <div class="value"><span class="num" id="m-volt">--</span><span class="unit">V</span></div>
+      <div class="sub" id="s-volt">阈值 -- V</div>
+    </div>
+    <div class="card metric" style="--accent: var(--cyan)">
+      <div class="label">🔌 光伏电流</div>
+      <div class="value"><span class="num" id="m-curr">--</span><span class="unit">mA</span></div>
+      <div class="sub" id="s-curr">阈值 -- mA</div>
+    </div>
+    <div class="card metric" style="--accent: var(--green)">
+      <div class="label">📈 发电功率</div>
+      <div class="value"><span class="num" id="m-power">--</span><span class="unit">W</span></div>
+      <div class="sub" id="s-power">P = U × I</div>
+    </div>
+    <div class="card metric" style="--accent: var(--purple)">
+      <div class="label">🔋 发电效率</div>
+      <div class="value"><span class="num" id="m-eff">--</span><span class="unit">%</span></div>
+      <div class="sub" id="s-eff">相对光伏板容量</div>
+    </div>
+  </section>
+
+  <div class="grid">
+    <!-- 左列：曲线 -->
+    <div class="col">
+      <div class="card">
+        <div class="card-title">
+          <span>实时趋势</span>
+          <div class="tags" id="chart-tabs">
+            <button class="tab active" data-k="P">功率</button>
+            <button class="tab" data-k="T">温度</button>
+            <button class="tab" data-k="V">电压</button>
+            <button class="tab" data-k="I">电流</button>
+            <button class="tab" data-k="E">效率</button>
+          </div>
+        </div>
+        <canvas id="chart"></canvas>
+        <div class="chart-foot">
+          <span>最近 60 秒（每 0.5s 采样）</span>
+          <span id="chart-range">--</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>事件日志</span></div>
+        <div id="log"></div>
+      </div>
+    </div>
+
+    <!-- 右列：控制 -->
+    <div class="col">
+      <div class="card">
+        <div class="card-title"><span>系统模式</span></div>
+        <div class="mode-row">
+          <button class="mode-btn" id="btn-auto" data-mode="1">◈ 自动模式</button>
+          <button class="mode-btn" id="btn-manual" data-mode="2">✋ 手动模式</button>
+        </div>
+        <div class="mode-hint" id="mode-hint">自动模式：按阈值自动控制蜂鸣器报警、继电器通断与 LED 状态。</div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">
+          <span>手动控制</span>
+          <span style="margin-left:auto;font-size:11px;color:var(--dim)" id="manual-tag">需手动模式</span>
+        </div>
+        <div class="act-row">
+          <div class="act" id="act-relay" title="继电器（PB1）">
+            <div class="ico">🔁</div><div class="nm">继电器</div><div class="st" id="st-relay">--</div>
+          </div>
+          <div class="act" id="act-beep" title="蜂鸣器（PB8）">
+            <div class="ico">🔔</div><div class="nm">蜂鸣器</div><div class="st" id="st-beep">--</div>
+          </div>
+          <div class="act" id="act-led" title="LED（PB0）">
+            <div class="ico">💡</div><div class="nm">LED</div><div class="st" id="st-led">--</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title"><span>阈值设置</span><span style="margin-left:auto;font-size:11px;color:var(--dim)">保存至 STM32 Flash</span></div>
+        <div class="slider-row">
+          <div class="slider-head">
+            <span>温度阈值<span class="cur">当前 <span id="cur-tt">--</span> °C</span></span>
+            <b><span id="val-tt">30</span> °C</b>
+          </div>
+          <input type="range" id="rng-tt" min="20" max="50" step="1" value="30">
+        </div>
+        <div class="slider-row">
+          <div class="slider-head">
+            <span>电压阈值<span class="cur">当前 <span id="cur-tv">--</span> V</span></span>
+            <b><span id="val-tv">3.0</span> V</b>
+          </div>
+          <input type="range" id="rng-tv" min="1" max="5" step="0.5" value="3">
+        </div>
+        <div class="slider-row">
+          <div class="slider-head">
+            <span>电流阈值<span class="cur">当前 <span id="cur-tc">--</span> mA</span></span>
+            <b><span id="val-tc">30</span> mA</b>
+          </div>
+          <input type="range" id="rng-tc" min="10" max="70" step="5" value="30">
+        </div>
+        <button class="btn" id="btn-apply-th">应用阈值</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- 设置抽屉 -->
+<div class="drawer-mask" id="mask"></div>
+<aside class="drawer" id="drawer">
+  <h2>⚙ 连接设置</h2>
+  <div class="field">
+    <label>MQTT Broker（WebSocket 地址）</label>
+    <input id="inp-url" spellcheck="false" placeholder="wss://broker.emqx.io:8084/mqtt">
+    <div class="tip">
+      ESP8266 用 TCP 1883 连同一台 broker。默认公共 EMQX 服务器；如果改用自建 broker（如局域网电脑跑 EMQX/Mosquitto），这里填它的 WebSocket 地址，例如 <code>ws://192.168.1.100:8083/mqtt</code>。
+    </div>
+  </div>
+  <div class="field">
+    <label>主题前缀（Topic Prefix）</label>
+    <input id="inp-prefix" spellcheck="false" placeholder="solar_ljx">
+    <div class="tip">实际使用：<code>前缀/telemetry</code>（数据） · <code>前缀/cmd</code>（控制） · <code>前缀/status</code>（在线状态）。必须与 ESP 固件里的前缀一致。</div>
+  </div>
+  <div class="field" style="display:flex;gap:10px;">
+    <button class="btn" id="btn-connect">保存并连接</button>
+    <button class="btn ghost" id="btn-close" style="flex:0 0 92px;">关闭</button>
+  </div>
+  <hr style="border:none;border-top:1px solid var(--line);margin:20px 0;">
+  <div class="kv">
+    <div>当前 Broker：<b id="kv-url">--</b></div>
+    <div>遥测主题：<b id="kv-tele">--</b></div>
+    <div>指令主题：<b id="kv-cmd">--</b></div>
+    <div>设备状态：<b id="kv-status">--</b></div>
+  </div>
+</aside>
+
+<div id="toast"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ---------------- 配置 ---------------- */
+  var DEFAULTS = {
+    url: 'wss://broker.emqx.io:8084/mqtt',
+    prefix: 'solar_ljx'
+  };
+  var cfg = loadCfg();
+  var T_TELE = cfg.prefix + '/telemetry';
+  var T_CMD  = cfg.prefix + '/cmd';
+  var T_STAT = cfg.prefix + '/status';
+
+  function loadCfg() {
+    try {
+      var c = JSON.parse(localStorage.getItem('solar_mqtt_cfg') || '{}');
+      return { url: c.url || DEFAULTS.url, prefix: c.prefix || DEFAULTS.prefix };
+    } catch (e) { return Object.assign({}, DEFAULTS); }
+  }
+  function saveCfg() {
+    try { localStorage.setItem('solar_mqtt_cfg', JSON.stringify(cfg)); } catch (e) {}
+  }
+
+  /* ---------------- DOM ---------------- */
+  var $ = function (id) { return document.getElementById(id); };
+  var client = null;
+  var deviceOnline = false;
+  var lastTeleAt = 0;
+  var lastData = null;
+  var history = [];            /* [{t, T, V, I, P, E}] */
+  var chartKey = 'P';
+  var dragging = {};           /* 阈值滑块拖动中 */
+
+  /* ---------------- 状态提示 ---------------- */
+  function setPill(el, cls, text) {
+    el.className = 'pill ' + (cls || '');
+    el.querySelector('span:last-child').textContent = text;
+  }
+  function toast(msg, ms) {
+    var t = $('toast');
+    t.textContent = msg;
+    t.classList.add('show');
+    clearTimeout(toast._tm);
+    toast._tm = setTimeout(function () { t.classList.remove('show'); }, ms || 2200);
+  }
+  function log(text, cls) {
+    var box = $('log');
+    var now = new Date();
+    var ts = ('0' + now.getHours()).slice(-2) + ':' + ('0' + now.getMinutes()).slice(-2) + ':' + ('0' + now.getSeconds()).slice(-2);
+    var div = document.createElement('div');
+    div.innerHTML = '<span class="t">' + ts + '</span><span class="' + (cls || '') + '"></span>';
+    div.lastChild.textContent = text;
+    box.appendChild(div);
+    while (box.children.length > 80) box.removeChild(box.firstChild);
+    box.scrollTop = box.scrollHeight;
+  }
+
+  /* ---------------- 预测值刷新（没有数据时） ---------------- */
+  function setMetric(id, text) { $(id).textContent = text; }
+
+  function renderTelemetry(d) {
+    lastData = d;
+    lastTeleAt = Date.now();
+
+    setMetric('m-temp', fmt(d.T, 1));
+    setMetric('m-volt', fmt(d.V, 2));
+    setMetric('m-curr', fmt(d.I, 2));
+    setMetric('m-power', fmt(d.P, 3));
+    setMetric('m-eff', fmt(d.E, 1));
+    setMetric('s-temp', '阈值 ' + d.TT + ' °C');
+    setMetric('s-volt', '阈值 ' + fmt(d.TV, 1) + ' V');
+    setMetric('s-curr', '阈值 ' + d.TC + ' mA');
+
+    /* 阈值当前值 + 滑块同步（不打断拖动） */
+    $('cur-tt').textContent = d.TT;
+    $('cur-tv').textContent = fmt(d.TV, 1);
+    $('cur-tc').textContent = d.TC;
+    syncSlider('rng-tt', 'val-tt', d.TT, 0);
+    syncSlider('rng-tv', 'val-tv', d.TV, 1);
+    syncSlider('rng-tc', 'val-tc', d.TC, 0);
+
+    /* 模式 */
+    var m = Number(d.M);
+    $('btn-auto').classList.toggle('active', m === 1);
+    $('btn-manual').classList.toggle('active', m === 2);
+    if (m === 1) {
+      $('mode-hint').textContent = '自动模式：温度或电压超阈值 → 蜂鸣器报警；电压低于阈值 → 继电器吸合；按电流阈值自动控制 LED。';
+    } else if (m === 2) {
+      $('mode-hint').textContent = '手动模式：执行器由下方按钮直接控制，阈值自动逻辑暂停，直到切回自动模式。';
+    } else {
+      $('mode-hint').textContent = '设置模式：正在 OLED 上调整阈值（本地按键操作中），可通过手机切回自动/手动。';
+    }
+
+    /* 执行器 */
+    var inManual = (m === 2);
+    $('manual-tag').textContent = inManual ? '手动模式 · 可控制' : '需先切手动模式';
+    $('manual-tag').style.color = inManual ? 'var(--green)' : 'var(--dim)';
+    setAct('act-relay', 'st-relay', d.R);
+    setAct('act-beep', 'st-beep', d.B);
+    setAct('act-led', 'st-led', d.L);
+
+    /* 曲线历史 */
+    history.push({ t: Date.now(), T: d.T, V: d.V, I: d.I, P: d.P, E: d.E });
+    while (history.length && Date.now() - history[0].t > 60000) history.shift();
+    drawChart();
+
+    setDevicePill(true);
+  }
+
+  function fmt(v, dec) {
+    var n = Number(v);
+    if (!isFinite(n)) return '--';
+    return n.toFixed(dec);
+  }
+  function syncSlider(rngId, valId, val, dec) {
+    var r = $(rngId);
+    var show = dec ? Number(val).toFixed(dec) : String(Math.round(val));
+    $(valId).textContent = show;
+    if (!dragging[rngId]) r.value = val;
+  }
+  function setAct(boxId, stId, v) {
+    var on = Number(v) === 1;
+    $(boxId).classList.toggle('on', on);
+    $(stId).textContent = on ? '开' : '关';
+  }
+
+  function setDevicePill(ok) {
+    deviceOnline = ok;
+    setPill($('pill-device'), ok ? 'ok' : 'warn', ok ? '设备在线' : '设备离线');
+  }
+
+  /* 超过 2.5s 没有遥测就认为离线 */
+  setInterval(function () {
+    if (lastTeleAt && Date.now() - lastTeleAt > 2500) {
+      if (deviceOnline) log('设备遥测超时（>2.5s），判定离线', 'warn');
+      setDevicePill(false);
+    }
+  }, 500);
+
+  /* ---------------- 曲线图 ---------------- */
+  var canvas = $('chart');
+  var ctx = canvas.getContext('2d');
+  var KEY_META = {
+    P: { name: '功率', unit: 'W', color: '#34d399' },
+    T: { name: '温度', unit: '°C', color: '#fb923c' },
+    V: { name: '电压', unit: 'V', color: '#fbbf24' },
+    I: { name: '电流', unit: 'mA', color: '#38bdf8' },
+    E: { name: '效率', unit: '%', color: '#a78bfa' }
+  };
+
+  function sizeCanvas() {
+    var dpr = window.devicePixelRatio || 1;
+    var w = canvas.clientWidth;
+    var h = canvas.clientHeight;
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+    }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    return { w: w, h: h };
+  }
+
+  function drawChart() {
+    var s = sizeCanvas();
+    var w = s.w, h = s.h;
+    var meta = KEY_META[chartKey];
+    var padL = 46, padR = 14, padT = 14, padB = 24;
+    var plotW = w - padL - padR, plotH = h - padT - padB;
+
+    ctx.clearRect(0, 0, w, h);
+
+    /* 网格 */
+    ctx.strokeStyle = 'rgba(120,160,220,.12)';
+    ctx.lineWidth = 1;
+    ctx.font = '11px Consolas, monospace';
+    ctx.fillStyle = '#566a8a';
+    ctx.textAlign = 'right';
+    ctx.textBaseline = 'middle';
+
+    var vals = history.map(function (p) { return Number(p[chartKey]) || 0; });
+    var max = vals.length ? Math.max.apply(null, vals) : 0;
+    var min = vals.length ? Math.min.apply(null, vals) : 0;
+    if (max === min) { max += 1; min -= 1; }
+    var pad = (max - min) * 0.12;
+    max += pad; min -= pad;
+    if (chartKey === 'P' || chartKey === 'I' || chartKey === 'E') { if (min < 0) min = 0; }
+
+    for (var i = 0; i <= 4; i++) {
+      var gy = padT + plotH * i / 4;
+      ctx.beginPath();
+      ctx.moveTo(padL, gy);
+      ctx.lineTo(w - padR, gy);
+      ctx.stroke();
+      var gv = max - (max - min) * i / 4;
+      ctx.fillText(gv.toFixed(2), padL - 7, gy);
+    }
+
+    if (vals.length < 2) {
+      ctx.fillStyle = '#3b4d6b';
+      ctx.textAlign = 'center';
+      ctx.font = '13px "Segoe UI", "Microsoft YaHei", sans-serif';
+      ctx.fillText('等待遥测数据…', w / 2, h / 2);
+      $('chart-range').textContent = '--';
+      return;
+    }
+
+    var n = vals.length;
+    function px(idx) { return padL + plotW * idx / Math.max(1, n - 1); }
+    function py(v) { return padT + plotH * (1 - (v - min) / (max - min)); }
+
+    /* 渐变填充 */
+    var grad = ctx.createLinearGradient(0, padT, 0, padT + plotH);
+    grad.addColorStop(0, hexA(meta.color, 0.30));
+    grad.addColorStop(1, hexA(meta.color, 0.01));
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(vals[0]));
+    for (var j = 1; j < n; j++) ctx.lineTo(px(j), py(vals[j]));
+    ctx.lineTo(px(n - 1), padT + plotH);
+    ctx.lineTo(px(0), padT + plotH);
+    ctx.closePath();
+    ctx.fillStyle = grad;
+    ctx.fill();
+
+    /* 折线 */
+    ctx.beginPath();
+    ctx.moveTo(px(0), py(vals[0]));
+    for (var k = 1; k < n; k++) ctx.lineTo(px(k), py(vals[k]));
+    ctx.strokeStyle = meta.color;
+    ctx.lineWidth = 2;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    /* 末端发光点 */
+    var lx = px(n - 1), ly = py(vals[n - 1]);
+    ctx.beginPath();
+    ctx.arc(lx, ly, 5, 0, Math.PI * 2);
+    ctx.fillStyle = hexA(meta.color, 0.22);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(lx, ly, 3, 0, Math.PI * 2);
+    ctx.fillStyle = meta.color;
+    ctx.fill();
+
+    ctx.fillStyle = meta.color;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.font = '600 12px Consolas, monospace';
+    ctx.fillText(vals[n - 1].toFixed(2) + ' ' + meta.unit, padL + 6, padT + 2);
+
+    $('chart-range').textContent = meta.name + ' · 最小 ' + Math.min.apply(null, vals).toFixed(2) +
+      ' / 最大 ' + Math.max.apply(null, vals).toFixed(2) + ' ' + meta.unit;
+  }
+
+  function hexA(hex, a) {
+    var r = parseInt(hex.slice(1, 3), 16), g = parseInt(hex.slice(3, 5), 16), b = parseInt(hex.slice(5, 7), 16);
+    return 'rgba(' + r + ',' + g + ',' + b + ',' + a + ')';
+  }
+  window.addEventListener('resize', drawChart);
+
+  /* 曲线切换 */
+  Array.prototype.forEach.call(document.querySelectorAll('#chart-tabs .tab'), function (btn) {
+    btn.addEventListener('click', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('#chart-tabs .tab'), function (b) { b.classList.remove('active'); });
+      btn.classList.add('active');
+      chartKey = btn.dataset.k;
+      drawChart();
+    });
+  });
+
+  /* ---------------- MQTT ---------------- */
+  function updateKv() {
+    $('kv-url').textContent = cfg.url;
+    $('kv-tele').textContent = T_TELE;
+    $('kv-cmd').textContent = T_CMD;
+    $('kv-status').textContent = T_STAT;
+  }
+
+  function disconnect() {
+    if (client) {
+      try { client.end(true); } catch (e) {}
+      client = null;
+    }
+  }
+
+  function connect() {
+    if (typeof mqtt === 'undefined') {
+      toast('mqtt.js 未加载：请确认 mqtt.min.js 与本页面在同目录');
+      setPill($('pill-mqtt'), 'bad', 'MQTT 库缺失');
+      return;
+    }
+    disconnect();
+    updateKv();
+    T_TELE = cfg.prefix + '/telemetry';
+    T_CMD = cfg.prefix + '/cmd';
+    T_STAT = cfg.prefix + '/status';
+
+    setPill($('pill-mqtt'), 'warn', 'MQTT 连接中…');
+    setPill($('pill-device'), 'warn', '设备离线');
+    deviceOnline = false;
+
+    var cid = 'solar_web_' + Math.random().toString(16).slice(2, 10);
+    log('连接 ' + cfg.url, '');
+    try {
+      client = mqtt.connect(cfg.url, {
+        clientId: cid,
+        clean: true,
+        keepalive: 30,
+        reconnectPeriod: 3000,
+        connectTimeout: 10000
+      });
+    } catch (e) {
+      log('连接异常：' + e.message, 'err');
+      setPill($('pill-mqtt'), 'bad', 'MQTT 地址无效');
+      return;
+    }
+
+    client.on('connect', function () {
+      setPill($('pill-mqtt'), 'ok', 'MQTT 已连接');
+      log('已连接 broker，订阅 ' + T_TELE + ' 与 ' + T_STAT, 'ok');
+      client.subscribe(T_TELE, { qos: 0 });
+      client.subscribe(T_STAT, { qos: 0 });
+      /* 清掉旧曲线，重新积累 */
+      history = [];
+      drawChart();
+    });
+
+    client.on('reconnect', function () {
+      setPill($('pill-mqtt'), 'warn', 'MQTT 重连中…');
+    });
+
+    client.on('close', function () {
+      if (client) setPill($('pill-mqtt'), 'bad', 'MQTT 已断开');
+    });
+
+    client.on('error', function (err) {
+      log('MQTT 错误：' + (err && err.message ? err.message : err), 'err');
+      setPill($('pill-mqtt'), 'bad', 'MQTT 连接失败');
+      setDevicePill(false);
+    });
+
+    client.on('message', function (topic, payload) {
+      var txt = payload.toString();
+      if (topic === T_TELE) {
+        var d = null;
+        try { d = JSON.parse(txt); } catch (e) {}
+        if (d && typeof d.T !== 'undefined') {
+          var wasOnline = deviceOnline;
+          renderTelemetry(d);
+          if (!wasOnline) log('设备上线，收到遥测数据', 'device');
+        }
+      } else if (topic === T_STAT) {
+        if (txt.indexOf('offline') === 0) {
+          log('设备状态：offline（ESP 掉线）', 'warn');
+          setDevicePill(false);
+        } else if (txt.indexOf('online') === 0) {
+          log('设备状态：' + txt, 'device');
+          if (!lastTeleAt || Date.now() - lastTeleAt > 2500) {
+            setPill($('pill-device'), 'ok', '设备在线');
+          }
+        }
+      }
+    });
+  }
+
+  function publish(payload, note) {
+    if (!client || !client.connected) {
+      toast('MQTT 未连接，指令未发送');
+      log('发送失败（未连接）：' + note, 'err');
+      return false;
+    }
+    client.publish(T_CMD, JSON.stringify(payload), { qos: 0, retain: false });
+    log('→ ' + JSON.stringify(payload) + (note ? '  (' + note + ')' : ''), 'send');
+    return true;
+  }
+
+  /* ---------------- 控制交互 ---------------- */
+  function sendMode(m) {
+    publish({ M: m }, m === 1 ? '切自动' : '切手动');
+  }
+  $('btn-auto').addEventListener('click', function () { sendMode(1); });
+  $('btn-manual').addEventListener('click', function () { sendMode(2); });
+
+  function toggleAct(key, flag, boxId, name) {
+    if (!lastData) { toast('尚未收到设备数据'); return; }
+    if (Number(lastData.M) !== 2) {
+      toast('请先切到手动模式');
+      log('指令被拒：' + name + ' 仅手动模式可控', 'warn');
+      return;
+    }
+    var obj = {}; obj[key] = Number(flag) === 1 ? 0 : 1;
+    publish(obj, name + (obj[key] ? '开' : '关'));
+  }
+  $('act-relay').addEventListener('click', function () {
+    toggleAct('R', lastData && lastData.R, 'act-relay', '继电器');
+  });
+  $('act-beep').addEventListener('click', function () { toggleAct('B', lastData && lastData.B, 'act-beep', '蜂鸣器'); });
+  $('act-led').addEventListener('click', function () { toggleAct('L', lastData && lastData.L, 'act-led', 'LED'); });
+
+  /* 阈值滑块 */
+  [['rng-tt', 'val-tt', 0], ['rng-tv', 'val-tv', 1], ['rng-tc', 'val-tc', 0]].forEach(function (a) {
+    var r = $(a[0]);
+    r.addEventListener('input', function () {
+      dragging[a[0]] = true;
+      $(a[1]).textContent = a[2] ? Number(r.value).toFixed(a[2]) : r.value;
+    });
+    r.addEventListener('change', function () { dragging[a[0]] = false; });
+  });
+
+  $('btn-apply-th').addEventListener('click', function () {
+    var tt = Number($('rng-tt').value);
+    var tv = Number($('rng-tv').value);
+    var tc = Number($('rng-tc').value);
+    if (publish({ TT: tt, TV: tv, TC: tc }, '阈值 ' + tt + '°C/' + tv.toFixed(1) + 'V/' + tc + 'mA')) {
+      toast('阈值已下发，等待设备保存');
+    }
+  });
+
+  /* ---------------- 设置抽屉 ---------------- */
+  function openDrawer() {
+    $('inp-url').value = cfg.url;
+    $('inp-prefix').value = cfg.prefix;
+    $('mask').classList.add('show');
+    $('drawer').classList.add('show');
+  }
+  function closeDrawer() {
+    $('mask').classList.remove('show');
+    $('drawer').classList.remove('show');
+  }
+  $('btn-settings').addEventListener('click', openDrawer);
+  $('btn-close').addEventListener('click', closeDrawer);
+  $('mask').addEventListener('click', closeDrawer);
+  $('btn-connect').addEventListener('click', function () {
+    var u = $('inp-url').value.trim();
+    var p = $('inp-prefix').value.trim().replace(/\/+$/, '');
+    if (!u) { toast('请填写 MQTT 地址'); return; }
+    if (!p) { toast('请填写主题前缀'); return; }
+    cfg.url = u;
+    cfg.prefix = p;
+    saveCfg();
+    closeDrawer();
+    connect();
+  });
+
+  /* ---------------- 启动 ---------------- */
+  updateKv();
+  drawChart();
+  connect();
+})();
+</script>
+</body>
+</html>
