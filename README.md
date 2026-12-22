@@ -30,6 +30,8 @@
 
 > 注：原设计语音走 USART3，但已打样主板实际将 VC-02 接在 PA9/PA10，因此固件将语音改到 USART1，调试打印改到 USART3。
 
+![主控板原理图](hardware/images/schematic.png)
+
 ## 目录结构
 
 ```

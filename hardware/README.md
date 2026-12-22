@@ -1,6 +1,9 @@
 # 硬件工程（嘉立创 EDA 原理图 + PCB）
 
+![原理图](images/schematic.png)
+
 - `stm32.eprj2`：主控板（STM32F103C8T6 太阳能监控板）的嘉立创 EDA 专业版工程，包含原理图和 PCB 布线。
+- `images/schematic.png`：原理图截图（在嘉立创 EDA 中导出）。
 
 ## 打开方式
 
